@@ -76,7 +76,7 @@ export function ProjectWorkspace({
   const chatComposer = useRef<HTMLTextAreaElement>(null);
 
   const [raceMode, setRaceMode] = useState(raceAutostart);
-  const [arena, setArena] = useState<{ candidates: RaceCandidate[]; error?: string } | null>(null);
+  const [arena, setArena] = useState<{ candidates: RaceCandidate[]; error?: string; previousSummaryId?: string } | null>(null);
   const [adopting, setAdopting] = useState<RaceCandidateId | null>(null);
   const [details, setDetails] = useState(initialDetails);
   const [pendingMessages, setPendingMessages] = useState<MessageRecord[]>([]);
@@ -101,6 +101,10 @@ export function ProjectWorkspace({
   const canMutate = !busy && !saving && !syncRequired;
   const attachments = useReferenceAttachments(!canMutate || Boolean(arena));
   const files = draftFiles ?? streamFiles ?? details.latestFiles;
+  const latestRaceSummary = details.messages.findLast(({ agent_name, metadata }) =>
+    agent_name === "mike" && metadata.mode === "race" && Array.isArray(metadata.candidates));
+  const liveRace = arena && (activity === "running" || latestRaceSummary?.id === arena.previousSummaryId)
+    ? arena : null;
   const statusMessage = details.messages.at(-1);
   const visibleError = statusMessage?.kind === "error" && statusMessage.content === commandError ? "" : commandError;
 
@@ -271,7 +275,7 @@ export function ProjectWorkspace({
 
     const controller = new AbortController();
     runController.current = controller;
-    setArena({ candidates: [] });
+    setArena({ candidates: [], previousSummaryId: latestRaceSummary?.id });
     setActivity("running");
     setCommandError("");
     setMobilePane("preview");
@@ -285,6 +289,7 @@ export function ProjectWorkspace({
 
     function showRaceError(message: string) {
       setArena((current) => current && {
+        ...current,
         error: message,
         candidates: current.candidates.map((candidate) =>
           candidate.result || candidate.error ? candidate : { ...candidate, error: message }),
@@ -304,6 +309,7 @@ export function ProjectWorkspace({
             showRaceError(event.message);
           } else if (event.type === "race_start") {
             setArena((current) => current && {
+              ...current,
               candidates: event.candidates.map((candidate) => ({ ...candidate, files: details.latestFiles, writtenPaths: [] })),
             });
           } else {
@@ -582,7 +588,7 @@ export function ProjectWorkspace({
             <MessageSquare aria-hidden="true" className="size-4 text-clay-ink" />
             <h1 className="font-editorial text-xl leading-tight">团队协作</h1>
           </div>
-          <AgentTimeline messages={[...details.messages, ...pendingMessages]} streamingState={streaming} />
+          <AgentTimeline messages={[...details.messages, ...pendingMessages]} streamingState={streaming} raceState={liveRace} />
           <form
             {...attachments.dropZone}
             className="shrink-0 border-t border-workbench-border bg-workbench/70 p-3 sm:p-4"

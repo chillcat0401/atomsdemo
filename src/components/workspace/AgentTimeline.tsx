@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Atom, Check, ChevronDown, CircleAlert, FileCode2, LoaderCircle, MousePointer2 } from "lucide-react";
+import type { RaceCandidate } from "@/components/preview/RaceArena";
 import type { AgentRole, AgentTelemetry, MessageRecord } from "@/types/atoms";
 import { ReferenceImageGallery } from "@/components/reference/ReferenceImageGallery";
 import { isReferenceThumbnail, MAX_REFERENCE_IMAGES } from "@/lib/image-utils";
@@ -140,6 +141,54 @@ function StreamingStep({ state }: { state: StreamingState }) {
   );
 }
 
+type RaceState = { candidates: RaceCandidate[]; error?: string };
+
+function RaceNotice({ text }: { text: string }) {
+  const entry = useStudioEntrance<HTMLParagraphElement>();
+  return <p ref={entry} className="text-xs leading-relaxed text-secondary">{text}</p>;
+}
+
+function LiveRaceStep({ state }: { state: RaceState }) {
+  const entry = useStudioEntrance<HTMLLIElement>();
+  const settled = state.candidates.length === 2 && state.candidates.every((candidate) => candidate.result || candidate.error);
+  const notice = settled
+    ? state.candidates.some((candidate) => candidate.result)
+      ? "竞速完成，请在右侧体验对比后点击「采用方案」保存版本。"
+      : "竞速已结束，没有可采用的方案。"
+    : state.error ? "竞速已中断。" : "正在并行调度双方案竞速，完成后可在右侧并排对比并采用。";
+
+  return (
+    <li ref={entry} className="space-y-2">
+      <AgentHeader agent="mike" />
+      <section aria-label="双方案并行竞速" className="rounded-xl border border-workbench-border bg-workbench px-3 py-2.5 sm:ml-[2.65rem]">
+        <h3 className="mb-1 text-sm font-semibold text-ink">双方案并行竞速</h3>
+        <div role="status">
+          <RaceNotice key={notice} text={notice} />
+          <ul className="mt-2 divide-y divide-workbench-border">
+            {(["A", "B"] as const).map((id) => {
+              const candidate = state.candidates.find((item) => item.id === id);
+              const error = candidate?.error ?? (!candidate ? state.error : undefined);
+              const telemetry = candidate?.result?.telemetry;
+              const files = candidate?.writtenPaths.join(", ");
+              return (
+                <li key={id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1.5 text-xs">
+                  <span className="shrink-0 font-medium text-ink">方案 {id}</span>
+                  {candidate && <span className="min-w-0 break-all font-mono text-[11px] text-secondary">{candidate.model}</span>}
+                  <span className={`min-w-0 text-secondary [overflow-wrap:anywhere] ${error ? "basis-full text-danger" : ""}`}>
+                    {error ? `失败：${error}` : telemetry ? "已完成" : files ? `正在编写 ${files}` : "等待中"}
+                  </span>
+                  {telemetry && <TelemetryStrip value={telemetry} compact />}
+                </li>
+              );
+            })}
+          </ul>
+          {state.error && state.candidates.length > 0 && <p className="mt-1 text-xs text-danger">{state.error}</p>}
+        </div>
+      </section>
+    </li>
+  );
+}
+
 function TimelineMessage({ message }: { message: MessageRecord }) {
   if (message.kind === "error") {
     return (
@@ -204,9 +253,11 @@ function TimelineMessage({ message }: { message: MessageRecord }) {
 export function AgentTimeline({
   messages,
   streamingState,
+  raceState,
 }: {
   messages: MessageRecord[];
   streamingState: StreamingState | null;
+  raceState?: RaceState | null;
 }) {
   const scrollArea = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -241,7 +292,7 @@ export function AgentTimeline({
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 focus-visible:outline-1 focus-visible:outline-inset focus-visible:outline-clay sm:px-4"
     >
       <div ref={content}>
-        {!messages.length && !streamingState ? (
+        {!messages.length && !streamingState && !raceState ? (
           <div className="mx-auto flex max-w-56 flex-col items-center gap-2 py-12 text-center text-sm text-secondary">
             <Atom aria-hidden="true" className="size-7 text-clay-ink" />
             <p>团队准备就绪，发送需求即可开始。</p>
@@ -250,6 +301,7 @@ export function AgentTimeline({
           <ol className="space-y-2.5">
             {messages.map((message) => <TimelineMessage key={message.id} message={message} />)}
             {streamingState && <StreamingStep key={streamingState.agent} state={streamingState} />}
+            {raceState && <LiveRaceStep state={raceState} />}
           </ol>
         )}
       </div>
