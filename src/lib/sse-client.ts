@@ -15,6 +15,7 @@ export async function getResponseError(response: Response): Promise<string> {
 }
 
 function dispatchFrame<Event extends AgentStreamEvent | RaceStreamEvent>(frame: string, onEvent: (event: Event) => void) {
+  // Only data fields form an event. SSE comments (including heartbeats) carry no payload.
   const data = frame.split(/\r?\n/)
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice(5).replace(/^ /, ""))
@@ -33,6 +34,12 @@ function dispatchFrame<Event extends AgentStreamEvent | RaceStreamEvent>(frame: 
   onEvent(event);
 }
 
+export class SseConnectionError extends Error {
+  constructor(cause: unknown) {
+    super("网络连接中断。", { cause });
+  }
+}
+
 async function streamRun<Event extends AgentStreamEvent | RaceStreamEvent>(
   url: string,
   payload: AgentRunPayload,
@@ -44,6 +51,9 @@ async function streamRun<Event extends AgentStreamEvent | RaceStreamEvent>(
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(payload),
     signal,
+  }).catch((cause) => {
+    signal?.throwIfAborted();
+    throw new SseConnectionError(cause);
   });
   if (!response.ok) throw new Error(await getResponseError(response));
   if (!response.body) throw new Error("生成服务未返回事件流。");
@@ -53,7 +63,10 @@ async function streamRun<Event extends AgentStreamEvent | RaceStreamEvent>(
   let buffer = "";
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch((cause) => {
+        signal?.throwIfAborted();
+        throw new SseConnectionError(cause);
+      });
       buffer += decoder.decode(value, { stream: !done });
       let separator: RegExpExecArray | null;
       while ((separator = /\r?\n\r?\n/.exec(buffer))) {

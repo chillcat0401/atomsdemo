@@ -15,21 +15,22 @@ export async function runRace({ projectId, prompt, referenceImages, emit, signal
   signal: AbortSignal;
 }) {
   signal.throwIfAborted();
-  const details = await getProjectWithDetails(projectId);
-  if (!details) throw new PipelineError("Project not found.");
-
   const visionModel = getDeepSeekVisionModel();
   const candidates: RaceCandidateDefinition[] = [
     { id: "A", label: "方案 A", styleDirection: "极简清晰 · 结构克制", model: referenceImages?.length ? visionModel : getDeepSeekModel() },
     { id: "B", label: "方案 B", styleDirection: "视觉张力 · 丰富交互", model: visionModel },
   ];
+  emit({ type: "race_start", prompt, candidates });
+
+  const details = await getProjectWithDetails(projectId);
+  signal.throwIfAborted();
+  if (!details) throw new PipelineError("Project not found.");
   const mode = details.snapshots.length ? "iterate" : "initial";
   const baseFiles = details.latestFiles;
   const { system, user } = buildAlexPrompt({
     prompt, theme: details.project.theme, mode, files: baseFiles, outputs: {}, referenceImages,
   });
   const client = getDeepSeekClient();
-  emit({ type: "race_start", prompt, candidates });
 
   const results = await Promise.allSettled(candidates.map(async ({ id, label, model, styleDirection }) => {
     const direction = id === "A"

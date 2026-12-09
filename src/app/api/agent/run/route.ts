@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createAgentSseResponse } from "@/lib/agent/sse-response";
 import { PipelineError, runMultiAgentPipeline } from "@/lib/agent/orchestrator";
 import { appendMessage, claimProjectGeneration, getProject, updateProject } from "@/lib/db";
 import { referenceThumbnails } from "@/lib/image-utils";
@@ -71,66 +72,32 @@ export async function POST(request: Request) {
     return requestError("Unable to start project generation.", 500);
   }
 
-  const disconnect = new AbortController();
-  // Leave time to persist a timeout before the hosting platform stops the request.
-  const deadline = AbortSignal.timeout(55_000);
-  const signal = AbortSignal.any([request.signal, disconnect.signal, deadline]);
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      const send = (event: AgentStreamEvent) => {
-        if (disconnect.signal.aborted || request.signal.aborted) return;
-        const chunk = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
-        try {
-          controller.enqueue(chunk);
-        } catch {
-          disconnect.abort();
-        }
-      };
-
-      async function generate() {
-        try {
-          await runMultiAgentPipeline({
-            projectId,
-            prompt,
-            mode,
-            visualContext,
-            errorMessage,
-            referenceImages,
-            signal,
-            emit: (event) => {
-              if (event.type !== "done") send(event);
-            },
-          });
-          await updateProject(projectId, { status: "ready" });
-          send({ type: "done", projectId });
-        } catch (cause) {
-          const message = deadline.aborted
-            ? "Project generation timed out. Please try again."
-            : signal.aborted
-              ? "Project generation was canceled."
-              : cause instanceof PipelineError
-                ? cause.message
-                : "Project generation failed. Please try again.";
-          await recordFailure(projectId, message);
-          send({ type: "error", message });
-        } finally {
-          if (!disconnect.signal.aborted && !request.signal.aborted) controller.close();
-        }
-      }
-
-      void generate();
-    },
-    cancel() {
-      disconnect.abort();
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-    },
+  return createAgentSseResponse<AgentStreamEvent>(request.signal, async (send, signal, deadline) => {
+    try {
+      await runMultiAgentPipeline({
+        projectId,
+        prompt,
+        mode,
+        visualContext,
+        errorMessage,
+        referenceImages,
+        signal,
+        emit: (event) => {
+          if (event.type !== "done") send(event);
+        },
+      });
+      await updateProject(projectId, { status: "ready" });
+      send({ type: "done", projectId });
+    } catch (cause) {
+      const message = deadline.aborted
+        ? "Project generation timed out. Please try again."
+        : signal.aborted
+          ? "Project generation was canceled."
+          : cause instanceof PipelineError
+            ? cause.message
+            : "Project generation failed. Please try again.";
+      await recordFailure(projectId, message);
+      send({ type: "error", message });
+    }
   });
 }

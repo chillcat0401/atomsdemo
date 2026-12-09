@@ -3,6 +3,44 @@ import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type { MessageRecord, ProjectRecord, SnapshotRecord, ThemePresetId, VirtualFileMap } from "@/types/atoms";
 
+export const STALE_GENERATION_MS = 75_000;
+
+function staleGenerationCutoff() {
+  return new Date(Date.now() - STALE_GENERATION_MS).toISOString();
+}
+
+async function recoverStaleProjects(projects: ProjectRecord[]): Promise<ProjectRecord[]> {
+  const cutoff = staleGenerationCutoff();
+  const staleIds = projects.filter((project) =>
+    project.status === "generating" && Date.parse(project.updated_at) < Date.parse(cutoff)
+  ).map(({ id }) => id);
+  if (!staleIds.length) return projects;
+
+  const db = getSupabaseAdmin();
+  // Recheck the lease in the UPDATE so a concurrent claim or completion wins over a stale read.
+  const { data: recovered, error } = await db.from("projects")
+    .update({ status: "error" })
+    .in("id", staleIds)
+    .eq("status", "generating")
+    .lt("updated_at", cutoff)
+    .select("*");
+  if (error) throw error;
+
+  const latest = new Map(recovered.map((project) => [project.id, project]));
+  const remaining = staleIds.filter((id) => !latest.has(id));
+  if (remaining.length) {
+    const { data, error } = await db.from("projects").select("*").in("id", remaining);
+    if (error) throw error;
+    for (const project of data) latest.set(project.id, project);
+  }
+
+  const stale = new Set(staleIds);
+  return projects.flatMap((project) => {
+    const current = latest.get(project.id);
+    return current ? [current] : stale.has(project.id) ? [] : [project];
+  });
+}
+
 export async function listProjects(limit = 50) {
   const { data, error } = await getSupabaseAdmin()
     .from("projects")
@@ -13,7 +51,7 @@ export async function listProjects(limit = 50) {
     .limit(limit);
 
   if (error) throw error;
-  return data;
+  return recoverStaleProjects(data);
 }
 
 export async function getProject(projectId: string) {
@@ -45,7 +83,9 @@ async function listProjectSnapshots(db: ReturnType<typeof getSupabaseAdmin>, pro
 }
 
 export async function getProjectWithDetails(projectId: string) {
-  const project = await getProject(projectId);
+  const observed = await getProject(projectId);
+  if (!observed) return null;
+  const [project] = await recoverStaleProjects([observed]);
   if (!project) return null;
 
   const db = getSupabaseAdmin();
@@ -138,7 +178,7 @@ export async function claimProjectGeneration(projectId: string) {
   const { data, error } = await getSupabaseAdmin().from("projects")
     .update({ status: "generating" })
     .eq("id", projectId)
-    .neq("status", "generating")
+    .or(`status.neq.generating,and(status.eq.generating,updated_at.lt.${staleGenerationCutoff()})`)
     .select("id")
     .maybeSingle();
 

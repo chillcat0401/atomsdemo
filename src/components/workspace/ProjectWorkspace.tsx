@@ -12,7 +12,7 @@ import { ReferenceImageButton, ReferenceImageDrafts, useReferenceAttachments } f
 import { RaceArena, type RaceCandidate } from "@/components/preview/RaceArena";
 import { WorkbenchPreviewPanel } from "@/components/preview/WorkbenchPreviewPanel";
 import { initialReferenceKey, readInitialReferenceImages, referenceThumbnails } from "@/lib/image-utils";
-import { getResponseError, streamAgentRun, streamRaceRun, type AgentRunPayload } from "@/lib/sse-client";
+import { getResponseError, SseConnectionError, streamAgentRun, streamRaceRun, type AgentRunPayload } from "@/lib/sse-client";
 import { THEME_PRESETS } from "@/lib/templates";
 import { applyVisualEditToFiles, type VisualEdit } from "@/lib/visual-patch";
 import type { AgentStreamEvent, MessageRecord, RaceCandidateId, ReferenceImage, ProjectRecord, SnapshotRecord, VisualElementContext, VirtualFileMap } from "@/types/atoms";
@@ -27,7 +27,10 @@ type ProjectDetails = {
 };
 
 async function fetchProject(url: string, signal?: AbortSignal): Promise<ProjectDetails> {
-  const response = await fetch(url, { cache: "no-store", signal });
+  const timeout = AbortSignal.timeout(10_000);
+  const response = await fetch(url, {
+    cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
   if (!response.ok) throw new Error(await getResponseError(response));
   return response.json();
 }
@@ -142,7 +145,7 @@ export function ProjectWorkspace({
   }
 
   useEffect(() => {
-    if (activity || project.status !== "generating") return;
+    if (activity || (project.status !== "generating" && !syncRequired)) return;
 
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -151,6 +154,7 @@ export function ProjectWorkspace({
         const fresh = await fetchProject(apiUrl, controller.signal);
         if (controller.signal.aborted) return;
         applyServerDetails(fresh);
+        if (syncRequired) setCommandError("");
         if (fresh.project.status !== "generating") return;
       } catch {
         if (controller.signal.aborted) return;
@@ -162,7 +166,7 @@ export function ProjectWorkspace({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activity, apiUrl, project.status]);
+  }, [activity, apiUrl, project.status, syncRequired]);
 
   async function runGeneration(prompt: string, options: Omit<AgentRunPayload, "projectId" | "prompt"> = {}) {
     const text = prompt.trim();
@@ -296,6 +300,12 @@ export function ProjectWorkspace({
       });
     }
 
+    function showDisconnectedRace() {
+      showRaceError("网络连接中断，可放弃本次竞速后重试。");
+      setChatInput((current) => current || text);
+    }
+
+    const streamSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(70_000)]);
     let terminal = false;
     try {
       await streamRaceRun({ projectId, prompt: text, referenceImages }, {
@@ -331,12 +341,16 @@ export function ProjectWorkspace({
             });
           }
         },
-      }, controller.signal);
-      if (!terminal && mounted.current) showRaceError("竞速连接已断开。");
+      }, streamSignal);
+      if (!terminal && mounted.current) showDisconnectedRace();
     } catch (cause) {
       if (mounted.current) {
-        showRaceError(controller.signal.aborted ? "已停止竞速。" : cause instanceof Error ? cause.message : "竞速失败，请重试。");
-        if (!controller.signal.aborted) setChatInput((current) => current || text);
+        if (cause instanceof SseConnectionError || (cause instanceof DOMException && cause.name === "TimeoutError")) {
+          showDisconnectedRace();
+        } else {
+          showRaceError(controller.signal.aborted ? "已停止竞速。" : cause instanceof Error ? cause.message : "竞速失败，请重试。");
+          if (!controller.signal.aborted) setChatInput((current) => current || text);
+        }
       }
     } finally {
       if (mounted.current) {
@@ -367,6 +381,7 @@ export function ProjectWorkspace({
     if (adopting || saveLock.current) return;
     stopGeneration();
     setArena(null);
+    setMobilePane("chat");
   }
 
   const startInitialRun = useEffectEvent(() => {
